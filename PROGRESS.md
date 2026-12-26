@@ -2,13 +2,13 @@
 
 ## Completed ✅
 
-- [x] AWS S3
-- [x] AWS CloudFront
-- [x] AWS Bucket Policy
+- [x] S3 Bucket
+- [x] CloudFront Distribution
+- [x] Update Bucket Policy
+- [x] GitHub Action workflow to upload website files
 
 ## Pending 🏗️
 
 - [ ] AWS WAF
 - [ ] AWS CloudWatch
 - [ ] AWS CloudTrail
-- [ ] Custom Resource Lambda to upload website files.
