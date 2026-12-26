@@ -51,6 +51,9 @@ The nested template is not part of this repository. Its stated purpose, per the 
 | `BucketBaseName` | `foody-woody` | Base name for the bucket. Lowercase letters, numbers, hyphens, and dots; max 20 characters |
 | `Environment` | `devl` | Deployment environment label |
 | `KmsKey` | `SB-KMS` | KMS key for encryption. Accepts a key name, an `alias/` name, or a key ARN. Leave empty for no KMS encryption |
+| `HostedZoneId` | `Z0019965XN60B1DQFBPF` | ID of the existing public Route 53 hosted zone that holds the domain |
+| `DomainName` | `aws-projects.site` | Domain name of the hosted zone |
+| `SubDomainName` | `ci` | Subdomain that points at the CloudFront distribution. Leave empty to use the bare domain |
 | `CiSuffix` | `""` | Optional suffix appended to the bucket name, used for CI deployments |
 
 ### Bucket Naming

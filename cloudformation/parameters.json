@@ -2,5 +2,8 @@
   "Environment": "devl",
   "KmsKey": "SB-KMS",
   "ProjectName": "proj-ztc",
+  "DomainName": "aws-projects.space",
+  "SubDomainName": "secure-website",
+  "HostedZoneId": "Z0019965XN60B1DQFBPF",
   "CiSuffix": ""
 }
