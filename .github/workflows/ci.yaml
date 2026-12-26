@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
   # push:
   #   branches:
+  #     - main
   #     - feature/**
   #     - bug/**
   #   paths:
@@ -77,7 +78,7 @@ jobs:
           fetch-depth: 0
 
       - name: Generate changelog
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@v7.0.1
         id: git-cliff
         with:
           config: cliff.toml

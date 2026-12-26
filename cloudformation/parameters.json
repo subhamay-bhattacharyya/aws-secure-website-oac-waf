@@ -1,5 +1,6 @@
 {
   "Environment": "devl",
   "KmsKey": "SB-KMS",
+  "ProjectName": "proj-ztc",
   "CiSuffix": ""
 }

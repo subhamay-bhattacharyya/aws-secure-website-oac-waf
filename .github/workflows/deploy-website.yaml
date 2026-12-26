@@ -1,0 +1,147 @@
+name: Deploy website 
+run-name: Deploy website to S3 and invalidate CloudFront by ${{ github.actor }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "The environment to deploy into"
+        required: true
+        type: environment
+      aws_region:
+        description: "AWS region of the table"
+        required: true
+        default: "us-east-1"
+
+permissions:
+  id-token: write   # required to request the GitHub OIDC token
+  contents: read    # required to check out the repository
+
+concurrency:
+  group: deploy-website
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  SOURCE_DIR: front-end
+
+jobs:
+  config:
+    name: Read environment variables
+    runs-on: ubuntu-26.04
+    environment: ${{ inputs.environment }}
+    outputs:
+      role_to_assume: ${{ steps.role.outputs.role_to_assume }}
+      role_session_name: ${{ steps.role.outputs.role_session_name }}
+    steps:
+
+      - name: Generate role details
+        id: role
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          AWS_OIDC_ROLE_NAME: ${{ vars.AWS_OIDC_ROLE_NAME }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ROLE_TO_ASSUME="arn:aws:iam::${AWS_ACCOUNT_ID}:role/${AWS_OIDC_ROLE_NAME}"
+          ROLE_SESSION_NAME="gha-deploy-website-${RUN_ID}"
+          echo "role_to_assume=${ROLE_TO_ASSUME}" >> "$GITHUB_OUTPUT"
+          echo "role_session_name=${ROLE_SESSION_NAME}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## AWS role details"
+            echo ""
+            echo "| Name | Value |"
+            echo "| --- | --- |"
+            echo "| role-to-assume | \`${ROLE_TO_ASSUME}\` |"
+            echo "| role-session-name | \`${ROLE_SESSION_NAME}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    runs-on: ubuntu-26.04
+    needs: config
+    environment: ${{ inputs.environment }}
+
+    env:
+      S3_KMS_KEY_ALIAS: ${{ vars.S3_KMS_KEY_ALIAS }}
+
+    defaults:
+      run:
+        working-directory: ${SOURCE_DIR}   # every run: step executes inside the React app folder
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Load stack name from config
+        working-directory: .
+        run: |
+          STACK_NAME=$(jq -r '.stackName' cloudformation/stack-config.json)
+          if [ -z "$STACK_NAME" ] || [ "$STACK_NAME" = "null" ]; then
+            echo "::error::stackName not found in cloudformation/stack-config.json"
+            exit 1
+          fi
+          echo "STACK_NAME=${STACK_NAME}" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ needs.config.outputs.role_to_assume }}
+          role-session-name: ${{ needs.config.outputs.role_session_name }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Look bucket name and distribution ID from stack outputs
+        run: |
+          if [ -z "$S3_KMS_KEY_ALIAS" ]; then
+            echo "::error::S3_KMS_KEY_ALIAS environment variable is not set for this environment"
+            exit 1
+          fi
+
+          get_output() {
+            aws cloudformation describe-stacks \
+              --stack-name "$CFN_STACK_NAME" \
+              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" \
+              --output text
+          }
+
+          BUCKET=$(get_output WebsiteBucketName)
+          DIST_ID=$(get_output CloudFrontDistributionId)
+
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ] || [ -z "$DIST_ID" ] || [ "$DIST_ID" = "None" ]; then
+            echo "::error::Stack $CFN_STACK_NAME must output WebsiteBucketName and CloudFrontDistributionId"
+            exit 1
+          fi
+
+          echo "S3_BUCKET=$BUCKET" >> "$GITHUB_ENV"
+          echo "CLOUDFRONT_DISTRIBUTION_ID=$DIST_ID" >> "$GITHUB_ENV"
+          echo "Deploying to bucket $BUCKET, distribution $DIST_ID"
+
+      - name: Sync HTML files with no-cache headers
+        run: |
+          aws s3 sync "$SOURCE_DIR" "s3://$S3_BUCKET" \
+            --delete \
+            --exclude "*" \
+            --include "*.html" \
+            --cache-control "no-cache, must-revalidate" \
+            --sse aws:kms \
+            --sse-kms-key-id "$S3_KMS_KEY_ALIAS"
+
+      - name: Sync all other files with long cache headers
+        run: |
+          aws s3 sync "$SOURCE_DIR" "s3://$S3_BUCKET" \
+            --delete \
+            --exclude "*.html" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --sse aws:kms \
+            --sse-kms-key-id "$S3_KMS_KEY_ALIAS"
+
+      - name: Invalidate CloudFront cache
+        run: |
+          INVALIDATION_ID=$(aws cloudfront create-invalidation \
+            --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+            --paths "/*" \
+            --query 'Invalidation.Id' \
+            --output text)
+          echo "Created invalidation $INVALIDATION_ID"
+          aws cloudfront wait invalidation-completed \
+            --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+            --id "$INVALIDATION_ID"
+          echo "Invalidation completed"

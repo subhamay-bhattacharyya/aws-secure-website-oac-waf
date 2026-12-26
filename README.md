@@ -34,7 +34,7 @@ website/
 
 ## Root Stack (`cloudformation/template.yaml`)
 
-The root stack creates a single `AWS::CloudFormation::Stack` resource, `S3BucketNestedStack`. It loads the nested template from:
+The root stack creates a single `AWS::CloudFormation::Stack` resource, `WebsiteS3Bucket`. It loads the nested template from:
 
 ```text
 https://<NestedStacksS3BucketName>.s3.us-east-1.amazonaws.com/cfn-nested-aws-s3-bucket/template.yaml
@@ -51,7 +51,6 @@ The nested template is not part of this repository. Its stated purpose, per the 
 | `BucketBaseName` | `foody-woody` | Base name for the bucket. Lowercase letters, numbers, hyphens, and dots; max 20 characters |
 | `Environment` | `devl` | Deployment environment label |
 | `KmsKey` | `SB-KMS` | KMS key for encryption. Accepts a key name, an `alias/` name, or a key ARN. Leave empty for no KMS encryption |
-| `EnableBucketKey` | `false` | `true` or `false`. Enables S3 Bucket Keys to reduce KMS cost; applies only when `KmsKey` is set |
 | `CiSuffix` | `""` | Optional suffix appended to the bucket name, used for CI deployments |
 
 ### Bucket Naming
@@ -68,12 +67,11 @@ Example: `proj-ztc-foody-woody-123456789012-devl-us-east-1`. The exact pattern i
 
 Outputs are exported with the stack name as a prefix, so other stacks can import them.
 
-| Output | Export name | Value |
-|--------|-------------|-------|
-| `NestedStackId` | `<stack-name>-NestedStackId` | ID of the nested stack |
-| `S3BucketName` | `<stack-name>-BucketName` | Name of the S3 bucket |
-| `S3BucketArn` | `<stack-name>-BucketArn` | ARN of the S3 bucket |
-| `NestedStackOutputs` | — | Bucket name and ARN as a text block |
+| Output | Value |
+|--------|-------|
+| `NestedStackId` | ID of the nested stack |
+| `S3BucketName` | Name of the S3 bucket |
+| `S3BucketArn` | ARN of the S3 bucket |
 
 ## Website (`website/`)
 
@@ -101,7 +99,6 @@ aws cloudformation deploy \
     BucketBaseName=foody-woody \
     Environment=devl \
     KmsKey=SB-KMS \
-    EnableBucketKey=false \
     CiSuffix=""
 ```
 

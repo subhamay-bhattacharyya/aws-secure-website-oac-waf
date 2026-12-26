@@ -22,7 +22,6 @@ Metadata:
           default: "Encryption Configuration"
         Parameters:
           - KmsKey
-          - EnableBucketKey
       - Label:
           default: "Advanced Configuration"
         Parameters:
@@ -38,8 +37,6 @@ Metadata:
         default: "Environment"
       KmsKey:
         default: "KMS Key (ARN / Alias)"
-      EnableBucketKey:
-        default: "Enable S3 Bucket Key"
       CiSuffix:
         default: "CI Suffix"
 
@@ -78,14 +75,6 @@ Parameters:
     ConstraintDescription: "KMS Key can be a key name (e.g., my-key, auto-converted to alias/my-key), a KMS key alias (e.g., alias/my-key), or a full KMS key ARN (e.g., arn:aws:kms:region:account:key/key-id), or leave empty for no KMS encryption"
     Description: "Optional KMS Key for S3 bucket encryption. Accepts: key name (my-key), alias (alias/my-key), or ARN (arn:aws:kms:region:account:key/key-id). Plain key names are auto-converted to aliases."
 
-  EnableBucketKey:
-    Type: String
-    Default: "false"
-    AllowedValues:
-      - "true"
-      - "false"
-    Description: "Enable S3 Bucket Key for KMS encryption cost optimization (only applicable when KmsKey is provided)"
-
   Environment:
     Type: String
     Default: devl
@@ -97,7 +86,7 @@ Parameters:
     Description: "Optional CI suffix to append to the bucket name"
 
 Resources:
-  S3BucketNestedStack:
+  WebsiteS3Bucket:
     Type: AWS::CloudFormation::Stack
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
@@ -114,7 +103,7 @@ Resources:
         ProjectName: !Ref ProjectName
         BucketBaseName: !Ref BucketBaseName
         KmsKey: !Ref KmsKey
-        EnableBucketKey: !Ref EnableBucketKey
+        EnableBucketKey: "false"
         Environment: !Ref Environment
         WebsiteConfiguration: "true"
         CiSuffix: !Ref CiSuffix
@@ -124,7 +113,7 @@ Resources:
         - Key: NestedStackPurpose
           Value: S3BucketCreation
 
-  CloudFrontNestedStack:
+  CloudFrontDistribution:
     Type: AWS::CloudFormation::Stack
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
@@ -142,7 +131,7 @@ Resources:
         DistributionBaseName: !Sub "${BucketBaseName}-cdn"
         Environment: !Ref Environment
         Description: !Sub "CloudFront distribution for ${BucketBaseName} website."
-        OriginBucketName: !GetAtt S3BucketNestedStack.Outputs.S3BucketName
+        OriginBucketName: !GetAtt WebsiteS3Bucket.Outputs.S3BucketName
         OriginBucketRegion: !Ref AWS::Region
         CiSuffix: !Ref CiSuffix
       Tags:
@@ -154,24 +143,20 @@ Resources:
 Outputs:
   NestedStackId:
     Description: "ID of the nested stack"
-    Value: !Ref S3BucketNestedStack
-    Export:
-      Name: !Sub "${AWS::StackName}-NestedStackId"
+    Value: !Ref WebsiteS3Bucket
 
   S3BucketName:
     Description: "Name of the S3 bucket created by the nested stack"
-    Value: !GetAtt S3BucketNestedStack.Outputs.S3BucketName
-    Export:
-      Name: !Sub "${AWS::StackName}-BucketName"
+    Value: !GetAtt WebsiteS3Bucket.Outputs.S3BucketName
 
   S3BucketArn:
     Description: "ARN of the S3 bucket created by the nested stack"
-    Value: !GetAtt S3BucketNestedStack.Outputs.S3BucketArn
-    Export:
-      Name: !Sub "${AWS::StackName}-BucketArn"
+    Value: !GetAtt WebsiteS3Bucket.Outputs.S3BucketArn
 
-  NestedStackOutputs:
-    Description: "All outputs from the nested stack"
-    Value: !Sub |
-      BucketName: ${S3BucketNestedStack.Outputs.S3BucketName}
-      BucketArn: ${S3BucketNestedStack.Outputs.S3BucketArn}
+  CloudFrontDistributionId:
+    Description: "ID of the CloudFront distribution created by the nested stack"
+    Value: !GetAtt CloudFrontDistribution.Outputs.DistributionId
+
+  CloudFrontDomainName:
+    Description: "Domain name of the CloudFront distribution created by the nested stack"
+    Value: !GetAtt CloudFrontDistribution.Outputs.DistributionDomainName
