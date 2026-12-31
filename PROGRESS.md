@@ -7,10 +7,10 @@
 - [x] GitHub Action workflow to upload website files
 - [x] Rote53 Alias Record
 - [x] ACM Certificate
+- [x] CloudFront Distribution
 
 ## Pending 🏗️
 
-- [ ] Fix CloudFront Distribution
 - [ ] AWS WAF
 - [ ] AWS CloudWatch
 - [ ] AWS CloudTrail

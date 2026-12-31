@@ -143,33 +143,6 @@ Resources:
         - Key: NestedStackPurpose
           Value: S3BucketCreation
 
-  CloudFrontDistribution:
-    Type: AWS::CloudFormation::Stack
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
-    Metadata:
-      com.aws.cloudformation.Context:
-        why: "Invokes the nested CloudFront template to create an OAC-secured CloudFront distribution in front of the S3 website bucket"
-        must:
-          - "Nested template must be accessible at the specified S3 location"
-          - "IAM principal must have s3:GetObject permission on the template S3 bucket"
-          - "CloudFormation service must have permission to create CloudFront distributions and update the origin bucket policy"
-    Properties:
-      TemplateURL: !Sub "https://${NestedStacksS3BucketName}.s3.us-east-1.amazonaws.com/cfn-nested-aws-cloudfront-distribution/template.yaml"
-      Parameters:
-        ProjectName: !Ref ProjectName
-        DistributionBaseName: !Sub "${BucketBaseName}-cdn"
-        Environment: !Ref Environment
-        Description: !Sub "CloudFront distribution for ${BucketBaseName} website."
-        OriginBucketName: !GetAtt WebsiteS3Bucket.Outputs.S3BucketName
-        OriginBucketRegion: !Ref AWS::Region
-        CiSuffix: !Ref CiSuffix
-      Tags:
-        - Key: ManagedBy
-          Value: RootStack
-        - Key: NestedStackPurpose
-          Value: CloudFrontDistribution
-
   AcmCertificate:
     Type: AWS::CloudFormation::Stack
     DeletionPolicy: Delete
@@ -192,14 +165,75 @@ Resources:
           - HasSubDomain
           - !Sub "${SubDomainName}.${DomainName}"
           - !Ref DomainName
-        RecordType: CNAME
-        DnsTargetValue: !GetAtt CloudFrontDistribution.Outputs.DistributionDomainName
-        ValidationMethod: DNS
+#         RecordType: CNAME
+#         DnsTargetValue: !GetAtt CloudFrontDistribution.Outputs.DistributionDomainName
+#         ValidationMethod: DNS
+        CreateDnsRecord: "false"
+
       Tags:
         - Key: ManagedBy
           Value: RootStack
         - Key: NestedStackPurpose
           Value: AcmCertificateAndDns
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFormation::Stack
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Invokes the nested CloudFront template to create an OAC-secured CloudFront distribution in front of the S3 website bucket, attached to the site domain with the ACM certificate"
+        must:
+          - "Nested template must be accessible at the specified S3 location"
+          - "IAM principal must have s3:GetObject permission on the template S3 bucket"
+          - "CloudFormation service must have permission to create CloudFront distributions and update the origin bucket policy"
+          - "AcmCertificateArn must be a us-east-1 certificate that covers the site domain"
+    Properties:
+      TemplateURL: !Sub "https://${NestedStacksS3BucketName}.s3.us-east-1.amazonaws.com/cfn-nested-aws-cloudfront-distribution/template.yaml"
+      Parameters:
+        ProjectName: !Ref ProjectName
+        DistributionBaseName: !Sub "${BucketBaseName}-cdn"
+        Environment: !Ref Environment
+        Description: !Sub "CloudFront distribution for ${BucketBaseName} website."
+        OriginBucketName: !GetAtt WebsiteS3Bucket.Outputs.S3BucketName
+        OriginBucketRegion: !Ref AWS::Region
+        AlternateDomainNames: !If
+          - HasSubDomain
+          - !Sub "${SubDomainName}.${DomainName}"
+          - !Ref DomainName
+        AcmCertificateArn: !GetAtt AcmCertificate.Outputs.CertificateArn
+        CiSuffix: !Ref CiSuffix
+      Tags:
+        - Key: ManagedBy
+          Value: RootStack
+        - Key: NestedStackPurpose
+          Value: CloudFrontDistribution
+
+  Route53Alias:
+    Type: AWS::CloudFormation::Stack
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Invokes the nested Route 53 alias record template to point the site subdomain at the CloudFront distribution"
+        must:
+          - "Nested template must be accessible at the specified S3 location"
+          - "HostedZoneId must be the public hosted zone that contains DomainName"
+          - "The record name must not already have an A or AAAA record from another stack"
+    Properties:
+      TemplateURL: !Sub "https://${NestedStacksS3BucketName}.s3.us-east-1.amazonaws.com/cfn-nested-aws-route53-alias-record/template.yaml"
+      Parameters:
+        HostedZoneId: !Ref HostedZoneId
+        DomainName: !Ref DomainName
+        SubDomainName: !Ref SubDomainName
+        DistributionDomainName: !GetAtt CloudFrontDistribution.Outputs.DistributionDomainName
+        AliasTargetType: CloudFront
+        CreateIPv6Record: "false"
+      Tags:
+        - Key: ManagedBy
+          Value: RootStack
+        - Key: NestedStackPurpose
+          Value: Route53AliasRecord
 
 Outputs:
   NestedStackId:
@@ -226,6 +260,6 @@ Outputs:
     Description: "ARN of the ACM certificate for the site domain (us-east-1)"
     Value: !GetAtt AcmCertificate.Outputs.CertificateArn
 
-  SiteDnsRecordName:
-    Description: "DNS record that points the site domain at the CloudFront distribution"
-    Value: !GetAtt AcmCertificate.Outputs.DnsRecordName
+  AliasRecordFQDN:
+    Description: "Domain name of the Route 53 alias record that points at the CloudFront distribution"
+    Value: !GetAtt Route53Alias.Outputs.RecordFQDN

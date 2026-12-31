@@ -15,70 +15,57 @@
 <!-- Row 5: Custom Metrics -->
 [![Custom Endpoint](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/bsubhamay/5c33f0ba73bbfc669ffff84c6999f63e/raw/aws-secure-website-oac-waf.json)](https://gist.github.com/subhamay-bhattacharyya/5c33f0ba73bbfc669ffff84c6999f63e)
 
-This repository deploys a static website ("Foody Woody") to a secure, versioned S3 bucket on AWS using CloudFormation. The root stack in `cloudformation/template.yaml` provisions the bucket through a nested stack. CloudFront with Origin Access Control (OAC), the bucket policy, and AWS WAF are still in progress (see [Roadmap](#roadmap)).
+---
 
-## Repository Layout
+## Architecture
 
-```text
-cloudformation/
-├── template.yaml          # Root stack: invokes the nested S3 bucket stack
-├── parameters.json        # Parameter values (devl)
-└── stack-config.json      # Stack name, template, and parameter file used by CI
-website/
-├── index.html             # Single-page site: Home, About, Services, Menu, Contact
-├── web.css                # Styles (light and dark themes)
-└── web.js                 # Mobile menu, active section link, scroll-to-top, theme toggle
-.env/environments.yaml     # Maps ci and devl to the AWS-SCS-C03-SANDBOX environment in us-east-1
-.github/workflows/         # CI, environment setup, branch creation, Claude integration
+### Runtime Flow
+
+```mermaid
+flowchart LR
+    visitor["Visitor browser"]
+    dns["Route 53 alias<br/>secure-website.aws-projects.space"]
+    cf["CloudFront distribution<br/>OAC, HTTPS only"]
+    acm["ACM certificate<br/>us-east-1"]
+    s3[("S3 website bucket<br/>versioned, private")]
+
+    visitor --> dns
+    dns -- "A / AAAA alias" --> cf
+    acm -- "ViewerCertificate" --> cf
+    cf -- "SigV4-signed GetObject" --> s3
 ```
 
-## Root Stack (`cloudformation/template.yaml`)
+1. The visitor resolves the site hostname, which the Route 53 alias record points at the CloudFront distribution.
+2. CloudFront serves the request over HTTPS using the ACM certificate, and redirects HTTP to HTTPS.
+3. On a cache miss, CloudFront fetches the object from the private S3 bucket. The bucket policy allows only this distribution.
 
-The root stack creates a single `AWS::CloudFormation::Stack` resource, `WebsiteS3Bucket`. It loads the nested template from:
+### Deployment Stack
 
-```text
-https://<NestedStacksS3BucketName>.s3.us-east-1.amazonaws.com/cfn-nested-aws-s3-bucket/template.yaml
+```mermaid
+flowchart TB
+    root["Root stack<br/>cloudformation/template.yaml"]
+
+    subgraph nested["Nested stacks (templates in S3)"]
+        b["WebsiteS3Bucket<br/>cfn-nested-aws-s3-bucket"]
+        acm["AcmCertificate<br/>cfn-aws-nested-acm-dns"]
+        cf["CloudFrontDistribution<br/>cfn-nested-aws-cloudfront-distribution"]
+        r53["Route53Alias<br/>cfn-nested-aws-route53-alias-record"]
+    end
+
+    root --> b
+    root --> acm
+    root --> cf
+    root --> r53
+    b -- "S3BucketName" --> cf
+    acm -- "CertificateArn" --> cf
+    cf -- "DistributionDomainName" --> r53
 ```
 
-The nested template is not part of this repository. Its stated purpose, per the root template metadata, is to create a versioned, encrypted S3 bucket with public access blocked and optional logging and website configuration. The root stack always passes `WebsiteConfiguration: "true"`.
+The root stack creates the bucket, the certificate and the distribution. The distribution takes the bucket name and certificate ARN, and the alias record takes the distribution's domain name. The `AcmCertificate` stack runs with `CreateDnsRecord` set to `"false"`, so it creates only the certificate and its DNS validation records.
 
-### Parameters
+### Website (`website/`)
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `NestedStacksS3BucketName` | `subhamay-cfn-templates-bucket-270453428528-us-east-1` | S3 bucket that holds the nested template |
-| `ProjectName` | `proj-ztc` | Bucket name prefix. Lowercase letters, numbers, and hyphens; max 20 characters |
-| `BucketBaseName` | `foody-woody` | Base name for the bucket. Lowercase letters, numbers, hyphens, and dots; max 20 characters |
-| `Environment` | `devl` | Deployment environment label |
-| `KmsKey` | `SB-KMS` | KMS key for encryption. Accepts a key name, an `alias/` name, or a key ARN. Leave empty for no KMS encryption |
-| `HostedZoneId` | `Z0019965XN60B1DQFBPF` | ID of the existing public Route 53 hosted zone that holds the domain |
-| `DomainName` | `aws-projects.site` | Domain name of the hosted zone |
-| `SubDomainName` | `ci` | Subdomain that points at the CloudFront distribution. Leave empty to use the bare domain |
-| `CiSuffix` | `""` | Optional suffix appended to the bucket name, used for CI deployments |
-
-### Bucket Naming
-
-The nested stack builds the bucket name from the parameters:
-
-```text
-{ProjectName}-{BucketBaseName}-{AccountId}-{Environment}-{Region}[-{CiSuffix}]
-```
-
-Example: `proj-ztc-foody-woody-123456789012-devl-us-east-1`. The exact pattern is set by the nested template, so confirm it against the deployed bucket name.
-
-### Outputs
-
-Outputs are exported with the stack name as a prefix, so other stacks can import them.
-
-| Output | Value |
-|--------|-------|
-| `NestedStackId` | ID of the nested stack |
-| `S3BucketName` | Name of the S3 bucket |
-| `S3BucketArn` | ARN of the S3 bucket |
-
-## Website (`website/`)
-
-The site is a static, single-page "Foody Woody" restaurant landing page with these features:
+The site is a static, single-page "Foody Woody" restaurant landing page:
 
 - Sections for Home, About, Services, Menu of the week, and Contact
 - Responsive navigation with a mobile menu toggle
@@ -86,11 +73,90 @@ The site is a static, single-page "Foody Woody" restaurant landing page with the
 - Scroll-to-top button
 - Light and dark theme toggle, saved in `localStorage`
 
-The template does not yet upload the `website/` files to the bucket or serve them through CloudFront.
+The `website/` files are not uploaded by the root stack. They are copied to the bucket by the `deploy-website.yaml` workflow.
 
-## Deploying
+## CI/CD Pipeline
 
-The root stack has no IAM resources, so no `--capabilities` flag is needed. Deploy with the default parameters, or override any of them:
+The pipeline is built on GitHub Actions and authenticates to AWS with OIDC (`id-token: write`), so no long-lived AWS keys are stored in the repository.
+
+### Workflows
+
+| Workflow | Trigger | What it does |
+| -------- | ------- | ------------ |
+| `ci.yaml` (CI Build Workflow) | Manual. Push and pull request triggers are commented out | Reads `cloudformation/stack-config.json`, deploys the stack through a reusable workflow in the `ci` environment, and on `main` generates the changelog and creates a release |
+| `deploy-website.yaml` (Deploy website) | Manual, with an environment and AWS region input | Copies the site files to the website bucket and invalidates the CloudFront distribution |
+| `setup-environments.yaml` | Manual | Creates the AWS environments used by the other workflows |
+| `create-branch.yaml` | Issue assigned | Creates a `CFN-` prefixed feature branch for the issue |
+| `claude.yaml`, `claude-code-review.yaml` | `@claude` mentions; pull requests | Responds to `@claude` mentions and reviews pull requests |
+
+### CI Build and Release
+
+1. **Load configuration.** The `load-config` job reads the stack name, template file, and parameter file from `cloudformation/stack-config.json`.
+2. **Build and validate.** The `ci-build` job calls the shared `cfn-ci-build-reusable-wf` workflow with the stack configuration.
+3. **Changelog (main only).** `generate-changelog` generates `CHANGELOG.md` and commits it.
+4. **Release (main only).** `create-release` publishes a GitHub release after the build succeeds.
+
+### Setup Notes
+
+- The `ci` GitHub environment must trust the OIDC role and provide the `CFN_TEMPLATES_S3_BUCKET` variable.
+- Commit messages must follow the Conventional Commits format (`feat:`, `fix:`, `BREAKING CHANGE:`) so that the changelog and release versions are generated correctly.
+
+## Parameters (`cloudformation/template.yaml`)
+
+| Parameter | Default | Description |
+| --------- | ------- | ----------- |
+| `NestedStacksS3BucketName` | `subhamay-cfn-templates-bucket-270453428528-us-east-1` | S3 bucket that holds the nested templates |
+| `ProjectName` | `proj-ztc` | Project prefix for the bucket. Lowercase letters, numbers, and hyphens; max 20 characters |
+| `BucketBaseName` | `foody-woody` | Base name for the bucket. Lowercase letters, numbers, hyphens, and dots; max 20 characters |
+| `Environment` | `devl` | Deployment environment label |
+| `KmsKey` | `SB-KMS` | KMS key for bucket encryption. Accepts a key name, an `alias/` name, or a key ARN. Leave empty for no KMS encryption |
+| `HostedZoneId` | `Z0019965XN60B1DQFBPF` | ID of the existing public Route 53 hosted zone that contains the domain |
+| `DomainName` | `aws-projects.space` | Domain name of the hosted zone |
+| `SubDomainName` | `secure-website` | Subdomain for the site. Leave empty to use the bare domain |
+| `CiSuffix` | `""` | Optional suffix appended to the bucket name, used for CI deployments |
+
+`EnableBucketKey` is hardcoded to `"false"` in the template. The CloudFront nested template accepts only `devl`, `test` and `prod` for `Environment`.
+
+### Bucket Naming
+
+The nested S3 template builds the bucket name from the parameters:
+
+```text
+{ProjectName}-{BucketBaseName}-{AccountId}-{Environment}-{Region}[-{CiSuffix}]
+```
+
+Example: `proj-ztc-foody-woody-123456789012-devl-us-east-1`. The exact pattern is set by the nested template, so confirm it against the deployed bucket name.
+
+## Outputs (`cloudformation/template.yaml`)
+
+| Output | Value |
+| ------ | ----- |
+| `NestedStackId` | ID of the S3 bucket nested stack |
+| `S3BucketName` | Name of the S3 bucket |
+| `S3BucketArn` | ARN of the S3 bucket |
+| `CloudFrontDistributionId` | ID of the CloudFront distribution |
+| `CloudFrontDomainName` | Domain name of the CloudFront distribution (`dXXXX.cloudfront.net`) |
+| `AcmCertificateArn` | ARN of the ACM certificate for the site domain (us-east-1) |
+| `AliasRecordFQDN` | Domain name of the Route 53 alias record |
+
+The outputs have no `Export` values.
+
+## Usage
+
+### 1. Upload Nested Templates to S3
+
+The root stack loads these templates from `NestedStacksS3BucketName`:
+
+```text
+cfn-nested-aws-s3-bucket/template.yaml
+cfn-nested-aws-cloudfront-distribution/template.yaml
+cfn-aws-nested-acm-dns/template.yaml
+cfn-nested-aws-route53-alias-record/template.yaml
+```
+
+### 2. Deploy the Root Stack
+
+Deploy in `us-east-1`. CloudFront only accepts ACM certificates from that region. The root stack has no IAM resources, so no `--capabilities` flag is needed.
 
 ```bash
 aws cloudformation deploy \
@@ -105,43 +171,50 @@ aws cloudformation deploy \
     CiSuffix=""
 ```
 
-Read the bucket name from the stack outputs after the deploy finishes:
+### 3. Read the Outputs
 
 ```bash
 aws cloudformation describe-stacks \
   --stack-name aws-secure-website-oac-waf-stack \
-  --query 'Stacks[0].Outputs[?OutputKey==`S3BucketName`].OutputValue' \
+  --query 'Stacks[0].Outputs[?OutputKey==`CloudFrontDomainName`].OutputValue' \
   --output text
 ```
 
-## CI/CD Workflows
-
-- **`ci.yaml`** runs only when started manually (`workflow_dispatch`). It reads `cloudformation/stack-config.json`, then calls a reusable workflow in the `ci` environment to deploy the stack. On `main`, it also generates the changelog and creates a GitHub release. The push and pull request triggers are commented out.
-- **`setup-environments.yaml`** runs manually to set up the AWS environments.
-- **`create-branch.yaml`** creates a `CFN-` prefixed feature branch when an issue is assigned.
-- **`claude.yaml`** and **`claude-code-review.yaml`** respond to `@claude` mentions and review pull requests.
-
-## Roadmap
-
-Completed:
-
-- [x] AWS S3
-
-Pending:
-
-- [ ] AWS CloudFront (with Origin Access Control)
-- [ ] AWS Bucket Policy
-- [ ] AWS WAF
-- [ ] AWS CloudWatch
-- [ ] AWS CloudTrail
+The site hostname resolves to CloudFront only when the alias record points at the distribution. The distribution must also accept the hostname as an alternate domain name, which requires the CloudFront nested template that accepts `AlternateDomainNames` and `AcmCertificateArn`.
 
 ## Best Practices Implemented
 
 - Versioning enabled on the bucket (per the nested template's stated purpose)
-- Public access blocked on the bucket (per the nested template's stated purpose)
+- Public access blocked on the bucket
 - KMS encryption with an optional S3 Bucket Key
+- CloudFront reaches the bucket through Origin Access Control with SigV4 signing, so the bucket stays private
+- HTTP redirects to HTTPS on the CloudFront default cache behavior
+- ACM certificate with Certificate Transparency logging, validated by DNS, and a TLS 1.2 minimum when attached to CloudFront
 - Bucket names scoped by project, account, environment, and region
-- Outputs exported for cross-stack references
+- Outputs for cross-stack references
+
+## Roadmap
+
+- [x] AWS S3 website bucket
+- [x] AWS CloudFront with Origin Access Control
+- [x] AWS ACM certificate
+- [x] AWS Route 53 alias record
+- [ ] Website upload verified through the deploy workflow
+- [ ] AWS WAF
+- [ ] AWS CloudWatch
+- [ ] AWS CloudTrail
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+---
+
+## Credits
+
+This project is an implementation of Lucy Wang's **Zero to Cloud - 5 AWS Cloud Projects to Become a Cloud Security Engineer** project, **[Secure Web Hosting on AWS: S3, CloudFront & WAF](https://learn.zerotocloud.co/courses/2888315/lectures/63446808)**.
+
+---
 
 ## License
 
